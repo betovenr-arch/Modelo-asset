@@ -1,0 +1,276 @@
+local Players = game:GetService("Players")
+local InsertService = game:GetService("InsertService")
+local ContentProvider = game:GetService("ContentProvider")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+-------------------------------------------------------------------------
+-- 1. DETECÇÃO DE CHÃO VIA RAYCAST
+-------------------------------------------------------------------------
+local function obterAlturaChao(posicao)
+	local raycastParams = RaycastParams.new()
+	raycastParams.FilterType = Enum.RaycastFilterType.Exclude
+
+	local rayResult = workspace:Raycast(posicao, Vector3.new(0, -500, 0), raycastParams)
+	if rayResult then
+		return rayResult.Position.Y
+	end
+	return posicao.Y - 3
+end
+
+-------------------------------------------------------------------------
+-- 2. CARREGADOR DE ASSETS
+-------------------------------------------------------------------------
+local function carregarAsset(id)
+	local obj = nil
+	pcall(function()
+		local objects = game:GetObjects("rbxassetid://" .. id)
+		if objects and #objects > 0 then
+			obj = objects[1]
+		end
+	end)
+
+	if not obj then
+		pcall(function()
+			local container = InsertService:LoadAsset(id)
+			if container then
+				obj = container:GetChildren()[1]
+				if obj then obj.Parent = nil end
+				container:Destroy()
+			end
+		end)
+	end
+	return obj
+end
+
+-------------------------------------------------------------------------
+-- 3. PROCESSADOR INTELIGENTE DE FÍSICA E INTERAÇÕES
+-------------------------------------------------------------------------
+local function processarAssetComFisicaEInteracao(instancia)
+	if not instancia then return end
+
+	local character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+	local humanoid = character:WaitForChild("Humanoid", 10)
+	local backpack = LocalPlayer:WaitForChild("Backpack")
+
+	-- Se for Tool
+	if instancia:IsA("Tool") then
+		instancia.Parent = backpack
+		task.wait(0.1)
+		if humanoid then humanoid:EquipTool(instancia) end
+		return
+	end
+
+	-- Se for ScreenGui Direta
+	if instancia:IsA("ScreenGui") then
+		instancia.Parent = PlayerGui
+		instancia.Enabled = true
+		return
+	end
+
+	-- Identifica se é um modelo de dinheiro / escombros / física caindo
+	local nomeModeloLower = instancia.Name:lower()
+	local ehModeloDeFisicaSolta = nomeModeloLower:find("money") or nomeModeloLower:find("dinheiro") or nomeModeloLower:find("cash") or nomeModeloLower:find("coin") or nomeModeloLower:find("drop")
+
+	-- Configuração física de Modelos e Peças
+	if instancia:IsA("Model") or instancia:IsA("BasePart") then
+		local primaryPart = instancia:IsA("Model") and (instancia.PrimaryPart or instancia:FindFirstChildWhichIsA("BasePart", true)) or instancia
+
+		if primaryPart then
+			pcall(function()
+				if primaryPart:IsA("BasePart") then
+					primaryPart:SetNetworkOwner(LocalPlayer)
+				end
+			end)
+
+			for _, desc in ipairs(instancia:GetDescendants()) do
+				if desc:IsA("BasePart") then
+					-- Desancora tudo para que a gravidade funcione e as notas caiam
+					desc.Anchored = false
+					desc.CanCollide = true -- Garante que bata no chão e não caia no limbo
+					
+					pcall(function() desc:SetNetworkOwner(LocalPlayer) end)
+
+					-- Se NÃO for um modelo de notas/moedas caindo, aplica soldas estruturais
+					if not ehModeloDeFisicaSolta then
+						if desc ~= primaryPart and not desc:FindFirstChildWhichIsA("WeldConstraint") then
+							local nomeLower = desc.Name:lower()
+							local ehMovelOuBotao = nomeLower:find("door") or nomeLower:find("porta") or nomeLower:find("glass") or nomeLower:find("seat") or nomeLower:find("button") or nomeLower:find("botao") or nomeLower:find("note") or nomeLower:find("bill")
+							
+							if not ehMovelOuBotao then
+								local weld = Instance.new("WeldConstraint")
+								weld.Part0 = primaryPart
+								weld.Part1 = desc
+								weld.Parent = primaryPart
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- Varredura profunda: Activa ClickDetectors, ProximityPrompts, Scripts e Assentos
+	for _, desc in ipairs(instancia:GetDescendants()) do
+		if desc:IsA("Tool") then
+			desc.Parent = backpack
+		elseif desc:IsA("ScreenGui") or desc:IsA("BillboardGui") or desc:IsA("SurfaceGui") then
+			if desc:IsA("ScreenGui") then desc.Parent = PlayerGui end
+			desc.Enabled = true
+		elseif desc:IsA("LocalScript") or desc:IsA("Script") then
+			desc.Disabled = false
+		elseif desc:IsA("ProximityPrompt") then
+			desc.Enabled = true
+			desc.MaxActivationDistance = 32
+			desc.HoldDuration = math.min(desc.HoldDuration, 0.5)
+		elseif desc:IsA("ClickDetector") then
+			desc.MaxActivationDistance = 32
+		elseif desc:IsA("Sound") then
+			pcall(function() ContentProvider:PreloadAsync({desc}) end)
+			if desc.Looped or desc.PlayOnRemove then desc:Play() end
+		elseif desc:IsA("Seat") or desc:IsA("VehicleSeat") then
+			desc.Disabled = false
+			desc.Touched:Connect(function(hit)
+				local charHit = hit.Parent
+				if charHit and charHit == character then
+					local hum = charHit:FindFirstChildOfClass("Humanoid")
+					if hum and not hum.SeatPart then
+						desc:Sit(hum)
+					end
+				end
+			end)
+		end
+	end
+end
+
+-------------------------------------------------------------------------
+-- 4. FUNÇÃO DE SPAWN
+-------------------------------------------------------------------------
+local function spawnAssetUniversal(assetId)
+	assetId = tonumber(assetId)
+	if not assetId then
+		warn("❌ Digite um ID válido!")
+		return
+	end
+
+	local character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+	local rootPart = character:WaitForChild("HumanoidRootPart")
+
+	local modelo = carregarAsset(assetId)
+	if not modelo then
+		warn("❌ Falha ao carregar o asset ID: " .. tostring(assetId))
+		return
+	end
+
+	if modelo:IsA("Model") or modelo:IsA("BasePart") then
+		modelo.Parent = workspace
+
+		local size = Vector3.new(5, 5, 5)
+		if modelo:IsA("Model") then
+			_, size = modelo:GetBoundingBox()
+		elseif modelo:IsA("BasePart") then
+			size = modelo.Size
+		end
+
+		local distanciaDinamica = math.max(10, size.X / 2 + size.Z / 2 + 3)
+		local posFrente = rootPart.CFrame * CFrame.new(0, 2, -distanciaDinamica) -- Spawna um pouco mais alto para dar espaço de queda
+		local chaoY = obterAlturaChao(posFrente.Position)
+
+		if modelo:IsA("Model") then
+			local targetCFrame = CFrame.new(posFrente.X, math.max(posFrente.Y, chaoY + (size.Y / 2) + 2), posFrente.Z) * (rootPart.CFrame - rootPart.CFrame.Position)
+			modelo:PivotTo(targetCFrame)
+		elseif modelo:IsA("BasePart") then
+			local targetCFrame = CFrame.new(posFrente.X, math.max(posFrente.Y, chaoY + (modelo.Size.Y / 2) + 2), posFrente.Z) * (rootPart.CFrame - rootPart.CFrame.Position)
+			modelo.CFrame = targetCFrame
+		end
+	end
+
+	processarAssetComFisicaEInteracao(modelo)
+	print("✅ Asset " .. tostring(assetId) .. " carregado com física de queda e interações ativas!")
+end
+
+-------------------------------------------------------------------------
+-- 5. INTERFACE GRÁFICA (GUI)
+-------------------------------------------------------------------------
+if PlayerGui:FindFirstChild("AssetSpawnerGUI") then
+	PlayerGui.AssetSpawnerGUI:Destroy()
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "AssetSpawnerGUI"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = PlayerGui
+
+local logoBtn = Instance.new("TextButton")
+logoBtn.Name = "LogoButton"
+logoBtn.Size = UDim2.new(0, 45, 0, 45)
+logoBtn.Position = UDim2.new(0, 15, 0, 15)
+logoBtn.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
+logoBtn.Text = "📦"
+logoBtn.TextSize = 22
+logoBtn.Parent = screenGui
+
+local logoCorner = Instance.new("UICorner")
+logoCorner.CornerRadius = UDim.new(0, 10)
+logoCorner.Parent = logoBtn
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Size = UDim2.new(0, 260, 0, 140)
+mainFrame.Position = UDim2.new(0, 15, 0, 70)
+mainFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+mainFrame.Visible = false
+mainFrame.Parent = screenGui
+
+local frameCorner = Instance.new("UICorner")
+frameCorner.CornerRadius = UDim.new(0, 8)
+frameCorner.Parent = mainFrame
+
+local textBox = Instance.new("TextBox")
+textBox.Name = "AssetIDInput"
+textBox.Size = UDim2.new(0.88, 0, 0, 40)
+textBox.Position = UDim2.new(0.06, 0, 0.15, 0)
+textBox.BackgroundColor3 = Color3.fromRGB(35, 35, 42)
+textBox.Text = ""
+textBox.PlaceholderText = "Digite o ID do Asset..."
+textBox.PlaceholderColor3 = Color3.fromRGB(130, 130, 140)
+textBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+textBox.Font = Enum.Font.SourceSans
+textBox.TextSize = 15
+textBox.ClearTextOnFocus = false
+textBox.Parent = mainFrame
+
+local boxCorner = Instance.new("UICorner")
+boxCorner.CornerRadius = UDim.new(0, 6)
+boxCorner.Parent = textBox
+
+local spawnBtn = Instance.new("TextButton")
+spawnBtn.Name = "SpawnButton"
+spawnBtn.Size = UDim2.new(0.88, 0, 0, 40)
+spawnBtn.Position = UDim2.new(0.06, 0, 0.55, 0)
+spawnBtn.BackgroundColor3 = Color3.fromRGB(0, 140, 255)
+spawnBtn.Text = "SPAWNA ASSET"
+spawnBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+spawnBtn.Font = Enum.Font.SourceSansBold
+spawnBtn.TextSize = 16
+spawnBtn.Parent = mainFrame
+
+local spawnCorner = Instance.new("UICorner")
+spawnCorner.CornerRadius = UDim.new(0, 6)
+spawnCorner.Parent = spawnBtn
+
+-------------------------------------------------------------------------
+-- 6. CONEXÕES
+-------------------------------------------------------------------------
+logoBtn.MouseButton1Click:Connect(function()
+	mainFrame.Visible = not mainFrame.Visible
+end)
+
+spawnBtn.MouseButton1Click:Connect(function()
+	local idDigitado = textBox.Text
+	if idDigitado:find("%d+") then
+		idDigitado = idDigitado:match("%d+")
+	end
+	spawnAssetUniversal(idDigitado)
+end)
