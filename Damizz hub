@@ -1,6 +1,5 @@
 local Players = game:GetService("Players")
 local InsertService = game:GetService("InsertService")
-local ContentProvider = game:GetService("ContentProvider")
 
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
@@ -20,7 +19,7 @@ local function obterAlturaChao(posicao)
 end
 
 -------------------------------------------------------------------------
--- 2. CARREGADOR DE ASSETS
+-- 2. CARREGADOR DE ASSETS VIA API
 -------------------------------------------------------------------------
 local function carregarAsset(id)
 	local obj = nil
@@ -45,107 +44,127 @@ local function carregarAsset(id)
 end
 
 -------------------------------------------------------------------------
--- 3. PROCESSADOR INTELIGENTE DE FÍSICA E INTERAÇÕES
+-- 3. CONFIGURAÇÃO DE HABILIDADES E TOOLS (Sem afetar a física global)
 -------------------------------------------------------------------------
-local function processarAssetComFisicaEInteracao(instancia)
-	if not instancia then return end
+local function configurarHabilidadeOuTool(ferramenta)
+	if not ferramenta:IsA("Tool") then return end
 
-	local character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
-	local humanoid = character:WaitForChild("Humanoid", 10)
-	local backpack = LocalPlayer:WaitForChild("Backpack")
-
-	-- Se for Tool
-	if instancia:IsA("Tool") then
-		instancia.Parent = backpack
-		task.wait(0.1)
-		if humanoid then humanoid:EquipTool(instancia) end
-		return
+	local handle = ferramenta:FindFirstChild("Handle") or ferramenta:FindFirstChildWhichIsA("BasePart", true)
+	if not handle then
+		local novaPart = Instance.new("Part")
+		novaPart.Name = "Handle"
+		novaPart.Size = Vector3.new(1, 1, 1)
+		novaPart.Transparency = 1
+		novaPart.Parent = ferramenta
+		handle = novaPart
 	end
 
-	-- Se for ScreenGui Direta
-	if instancia:IsA("ScreenGui") then
-		instancia.Parent = PlayerGui
-		instancia.Enabled = true
-		return
-	end
+	-- Apenas a Handle de ferramentas seguráveis precisa ser desancorada
+	handle.Anchored = false
+	handle.CanCollide = false
 
-	-- Identifica se é um modelo de dinheiro / escombros / física caindo
-	local nomeModeloLower = instancia.Name:lower()
-	local ehModeloDeFisicaSolta = nomeModeloLower:find("money") or nomeModeloLower:find("dinheiro") or nomeModeloLower:find("cash") or nomeModeloLower:find("coin") or nomeModeloLower:find("drop")
-
-	-- Configuração física de Modelos e Peças
-	if instancia:IsA("Model") or instancia:IsA("BasePart") then
-		local primaryPart = instancia:IsA("Model") and (instancia.PrimaryPart or instancia:FindFirstChildWhichIsA("BasePart", true)) or instancia
-
-		if primaryPart then
-			pcall(function()
-				if primaryPart:IsA("BasePart") then
-					primaryPart:SetNetworkOwner(LocalPlayer)
-				end
-			end)
-
-			for _, desc in ipairs(instancia:GetDescendants()) do
-				if desc:IsA("BasePart") then
-					-- Desancora tudo para que a gravidade funcione e as notas caiam
-					desc.Anchored = false
-					desc.CanCollide = true -- Garante que bata no chão e não caia no limbo
-					
-					pcall(function() desc:SetNetworkOwner(LocalPlayer) end)
-
-					-- Se NÃO for um modelo de notas/moedas caindo, aplica soldas estruturais
-					if not ehModeloDeFisicaSolta then
-						if desc ~= primaryPart and not desc:FindFirstChildWhichIsA("WeldConstraint") then
-							local nomeLower = desc.Name:lower()
-							local ehMovelOuBotao = nomeLower:find("door") or nomeLower:find("porta") or nomeLower:find("glass") or nomeLower:find("seat") or nomeLower:find("button") or nomeLower:find("botao") or nomeLower:find("note") or nomeLower:find("bill")
-							
-							if not ehMovelOuBotao then
-								local weld = Instance.new("WeldConstraint")
-								weld.Part0 = primaryPart
-								weld.Part1 = desc
-								weld.Parent = primaryPart
-							end
-						end
-					end
-				end
-			end
-		end
-	end
-
-	-- Varredura profunda: Activa ClickDetectors, ProximityPrompts, Scripts e Assentos
-	for _, desc in ipairs(instancia:GetDescendants()) do
-		if desc:IsA("Tool") then
-			desc.Parent = backpack
-		elseif desc:IsA("ScreenGui") or desc:IsA("BillboardGui") or desc:IsA("SurfaceGui") then
-			if desc:IsA("ScreenGui") then desc.Parent = PlayerGui end
-			desc.Enabled = true
-		elseif desc:IsA("LocalScript") or desc:IsA("Script") then
-			desc.Disabled = false
-		elseif desc:IsA("ProximityPrompt") then
-			desc.Enabled = true
-			desc.MaxActivationDistance = 32
-			desc.HoldDuration = math.min(desc.HoldDuration, 0.5)
-		elseif desc:IsA("ClickDetector") then
-			desc.MaxActivationDistance = 32
-		elseif desc:IsA("Sound") then
-			pcall(function() ContentProvider:PreloadAsync({desc}) end)
-			if desc.Looped or desc.PlayOnRemove then desc:Play() end
-		elseif desc:IsA("Seat") or desc:IsA("VehicleSeat") then
-			desc.Disabled = false
-			desc.Touched:Connect(function(hit)
-				local charHit = hit.Parent
-				if charHit and charHit == character then
-					local hum = charHit:FindFirstChildOfClass("Humanoid")
-					if hum and not hum.SeatPart then
-						desc:Sit(hum)
-					end
-				end
+	for _, desc in ipairs(ferramenta:GetDescendants()) do
+		if desc:IsA("LocalScript") or desc:IsA("Script") then
+			desc.Disabled = true
+			task.spawn(function()
+				task.wait(0.15)
+				desc.Disabled = false
 			end)
 		end
 	end
 end
 
 -------------------------------------------------------------------------
--- 4. FUNÇÃO DE SPAWN
+-- 4. PROCESSADOR UNIVERSAL (Física 100% Firme + Interfaces + Coleta)
+-------------------------------------------------------------------------
+local function processarAssetUniversal(instancia)
+	if not instancia then return end
+
+	local character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+	local humanoid = character:WaitForChild("Humanoid", 10)
+	local backpack = LocalPlayer:WaitForChild("Backpack")
+
+	-- A. Se o asset for diretamente uma Ferramenta
+	if instancia:IsA("Tool") then
+		configurarHabilidadeOuTool(instancia)
+		instancia.Parent = backpack
+		task.wait(0.1)
+		if humanoid then humanoid:EquipTool(instancia) end
+		return
+	end
+
+	-- B. Se for uma Interface (ScreenGui)
+	if instancia:IsA("ScreenGui") then
+		instancia.ResetOnSpawn = false
+		instancia.Enabled = true
+		instancia.Parent = PlayerGui
+
+		for _, desc in ipairs(instancia:GetDescendants()) do
+			if desc:IsA("Frame") or desc:IsA("ScrollingFrame") then
+				desc.Visible = true
+			elseif desc:IsA("TextButton") or desc:IsA("ImageButton") then
+				desc.Active = true
+				desc.Selectable = true
+			elseif desc:IsA("LocalScript") or desc:IsA("Script") then
+				desc.Disabled = true
+				task.spawn(function()
+					task.wait(0.2)
+					desc.Disabled = false
+				end)
+			end
+		end
+		return
+	end
+
+	-- C. Varredura profunda: Força Anchored = true em TUDO do modelo 3D
+	for _, desc in ipairs(instancia:GetDescendants()) do
+		if desc:IsA("BasePart") then
+			-- Garante que NENHUMA peça do cenário/modelo caia
+			local nomeLower = desc.Name:lower()
+			local ehMovelEspecial = nomeLower:find("wheel") or nomeLower:find("roda")
+			
+			if not ehMovelEspecial then
+				desc.Anchored = true
+			end
+
+			-- Sistema de Coleta/Ativação ao pisar em plataformas
+			desc.Touched:Connect(function(hit)
+				local charHit = hit.Parent
+				if charHit and charHit == character then
+					local toolOculta = instancia:FindFirstChildWhichIsA("Tool", true)
+					if toolOculta then
+						configurarHabilidadeOuTool(toolOculta)
+						toolOculta.Parent = backpack
+						if humanoid then humanoid:EquipTool(toolOculta) end
+						instancia:Destroy()
+					end
+				end
+			end)
+		elseif desc:IsA("Tool") then
+			configurarHabilidadeOuTool(desc)
+			desc.Parent = backpack
+		elseif desc:IsA("ScreenGui") then
+			desc.ResetOnSpawn = false
+			desc.Enabled = true
+			desc.Parent = PlayerGui
+		elseif desc:IsA("ClickDetector") then
+			desc.MaxActivationDistance = 32
+		elseif desc:IsA("ProximityPrompt") then
+			desc.Enabled = true
+			desc.MaxActivationDistance = 32
+			desc.HoldDuration = math.min(desc.HoldDuration, 0.3)
+		elseif desc:IsA("LocalScript") or desc:IsA("Script") then
+			desc.Disabled = true
+			task.spawn(function()
+				task.wait(0.2)
+				desc.Disabled = false
+			end)
+		end
+	end
+end
+
+-------------------------------------------------------------------------
+-- 5. FUNÇÃO DE SPAWN INTELIGENTE
 -------------------------------------------------------------------------
 local function spawnAssetUniversal(assetId)
 	assetId = tonumber(assetId)
@@ -174,24 +193,24 @@ local function spawnAssetUniversal(assetId)
 		end
 
 		local distanciaDinamica = math.max(10, size.X / 2 + size.Z / 2 + 3)
-		local posFrente = rootPart.CFrame * CFrame.new(0, 2, -distanciaDinamica) -- Spawna um pouco mais alto para dar espaço de queda
+		local posFrente = rootPart.CFrame * CFrame.new(0, 0, -distanciaDinamica)
 		local chaoY = obterAlturaChao(posFrente.Position)
 
 		if modelo:IsA("Model") then
-			local targetCFrame = CFrame.new(posFrente.X, math.max(posFrente.Y, chaoY + (size.Y / 2) + 2), posFrente.Z) * (rootPart.CFrame - rootPart.CFrame.Position)
+			local targetCFrame = CFrame.new(posFrente.X, chaoY + (size.Y / 2), posFrente.Z) * (rootPart.CFrame - rootPart.CFrame.Position)
 			modelo:PivotTo(targetCFrame)
 		elseif modelo:IsA("BasePart") then
-			local targetCFrame = CFrame.new(posFrente.X, math.max(posFrente.Y, chaoY + (modelo.Size.Y / 2) + 2), posFrente.Z) * (rootPart.CFrame - rootPart.CFrame.Position)
+			local targetCFrame = CFrame.new(posFrente.X, chaoY + (modelo.Size.Y / 2), posFrente.Z) * (rootPart.CFrame - rootPart.CFrame.Position)
 			modelo.CFrame = targetCFrame
 		end
 	end
 
-	processarAssetComFisicaEInteracao(modelo)
-	print("✅ Asset " .. tostring(assetId) .. " carregado com física de queda e interações ativas!")
+	processarAssetUniversal(modelo)
+	print("✅ Asset " .. tostring(assetId) .. " carregado de forma firme e segura!")
 end
 
 -------------------------------------------------------------------------
--- 5. INTERFACE GRÁFICA (GUI)
+-- 6. INTERFACE GRÁFICA DO SPAWNER
 -------------------------------------------------------------------------
 if PlayerGui:FindFirstChild("AssetSpawnerGUI") then
 	PlayerGui.AssetSpawnerGUI:Destroy()
@@ -261,7 +280,7 @@ spawnCorner.CornerRadius = UDim.new(0, 6)
 spawnCorner.Parent = spawnBtn
 
 -------------------------------------------------------------------------
--- 6. CONEXÕES
+-- 7. CONEXÕES
 -------------------------------------------------------------------------
 logoBtn.MouseButton1Click:Connect(function()
 	mainFrame.Visible = not mainFrame.Visible
